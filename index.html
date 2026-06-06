@@ -127,7 +127,7 @@
         // 6. Ask FastAPI for the Places inside the Polygon
         async function fetchPlacesFromBackend(polygon) {
             try {
-                const response = await fetch('http://127.0.0.1:8000/api/places/intersect', {
+                const response = await fetch('https://midpoint-m0va.onrender.com/api/places/intersect', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ geometry: polygon.geometry })
