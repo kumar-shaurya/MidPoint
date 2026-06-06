@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MidPoint - Meet in the Middle</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        body { margin: 0; padding: 0; font-family: sans-serif; }
+        #map { height: 100vh; width: 100vw; }
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 50px;
+            z-index: 1000;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        button {
+            padding: 8px 12px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover { background-color: #0056b3; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h3>MidPoint Trip Planner</h3>
+        <p>Click the map to drop pins for your friends.</p>
+        <button onclick="clearMap()">Clear Map</button>
+        <p id="status-text">Waiting for pins...</p>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+
+    <script>
+        // 1. Initialize Map (Centered roughly on our downloaded OSM data area)
+        const map = L.map('map').setView([13.0, 80.15], 11);
+        
+        // 2. Add free OpenStreetMap tiles
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        // State variables to hold our map data
+        let friendCircles = []; 
+        let drawnLayers = L.layerGroup().addTo(map); // Holds pins and circles
+        let intersectionLayer = null; // Holds the Venn diagram
+        let placesLayer = L.layerGroup().addTo(map); // Holds the fetched places
+
+        // 3. Handle Map Clicks
+        map.on('click', function(e) {
+            const lat = e.latlng.lat;
+            const lng = e.latlng.lng;
+
+            // Drop a pin
+            L.marker([lat, lng]).addTo(drawnLayers);
+
+            // Draw a 3km travel radius circle using Turf.js
+            // Note: Turf uses [Longitude, Latitude] order!
+            const center = [lng, lat]; 
+            const radius = 3; // Kilometers
+            const circle = turf.circle(center, radius, {steps: 64, units: 'kilometers'});
+
+            // Add the raw GeoJSON shape to our array
+            friendCircles.push(circle);
+
+            // Draw the circle visually on the map (blue, semi-transparent)
+            L.geoJSON(circle, {
+                style: { color: 'blue', weight: 1, fillOpacity: 0.1 }
+            }).addTo(drawnLayers);
+
+            calculateIntersection();
+        });
+
+        
+       // 4. Calculate the Venn Diagram Overlap
+        function calculateIntersection() {
+            if (friendCircles.length < 2) {
+                document.getElementById('status-text').innerText = "Drop another pin...";
+                return;
+            }
+
+            // Start with the first circle
+            let overlap = friendCircles[0];
+
+            // Intersect it sequentially with every other circle
+            for (let i = 1; i < friendCircles.length; i++) {
+                // Fix: Turf.js intersect directly takes two polygons, not a feature collection
+                overlap = turf.intersect(overlap, friendCircles[i]);
+
+                if (!overlap) {
+                    document.getElementById('status-text').innerText = "No common intersection area!";
+                    if (intersectionLayer) map.removeLayer(intersectionLayer);
+                    placesLayer.clearLayers();
+                    return;
+                }
+            }
+
+            // If we made it here, there is a valid overlap!
+            document.getElementById('status-text').innerText = "Intersection found! Fetching places...";
+            drawIntersection(overlap);
+            fetchPlacesFromBackend(overlap);
+        }
+        
+        // 5. Highlight the Intersection Zone
+        function drawIntersection(polygon) {
+            if (intersectionLayer) map.removeLayer(intersectionLayer);
+            
+            intersectionLayer = L.geoJSON(polygon, {
+                style: { color: 'red', weight: 3, fillColor: '#ff0000', fillOpacity: 0.4 }
+            }).addTo(map);
+        }
+
+        // 6. Ask FastAPI for the Places inside the Polygon
+        async function fetchPlacesFromBackend(polygon) {
+            try {
+                const response = await fetch('http://127.0.0.1:8000/api/places/intersect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ geometry: polygon.geometry })
+                });
+
+                if (!response.ok) throw new Error("Backend connection failed");
+
+                const data = await response.json();
+                document.getElementById('status-text').innerText = `Found ${data.count} places to meet!`;
+                
+                displayPlaces(data.places);
+
+            } catch (error) {
+                console.error("Error:", error);
+                document.getElementById('status-text').innerText = "Error fetching places. Is the backend running?";
+            }
+        }
+
+        // 7. Plot the fetched places onto the map
+        function displayPlaces(places) {
+            placesLayer.clearLayers();
+
+            places.forEach(place => {
+                const coords = place.location.coordinates; 
+                // PostGIS GeoJSON returns [Lng, Lat], Leaflet markers need [Lat, Lng]
+                const marker = L.marker([coords[1], coords[0]]);
+                
+                // Add a popup with the name and amenity type
+                marker.bindPopup(`<b>${place.name}</b><br/>Type: ${place.amenity}`);
+                marker.addTo(placesLayer);
+            });
+        }
+
+        // 8. Reset the Map
+        function clearMap() {
+            friendCircles = [];
+            drawnLayers.clearLayers();
+            placesLayer.clearLayers();
+            if (intersectionLayer) map.removeLayer(intersectionLayer);
+            document.getElementById('status-text').innerText = "Waiting for pins...";
+        }
+    </script>
+</body>
+</html>
